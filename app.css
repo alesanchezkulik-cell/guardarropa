@@ -152,3 +152,5 @@ label{display:block;font-weight:600;font-size:14px;margin:12px 0 0}label>input,l
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 .clima-main .temp{font:300 56px/1 -apple-system,system-ui;opacity:1}
 @media (min-width:761px){.look-grid,.look-grid.n2,.look-grid.n4,.look-grid.n5,.look-grid.n6{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}.look{max-width:100%}}
+#toast{top:calc(70px + env(safe-area-inset-top));bottom:auto}
+.pasos{padding-left:20px;margin:12px 0}.pasos li{margin:8px 0}

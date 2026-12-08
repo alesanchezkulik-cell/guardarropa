@@ -53,9 +53,54 @@ function armarPedido(job, hasProductImage, mias, fondo) {
 }
 
 
+// Junta tu foto, la de la prenda nueva y las de tu ropa, y arma el pedido para Gemini.
+async function juntarParaGemini(job) {
+  const foto = await store.get("miFoto");
+  let productImg = job.imagenData || null;
+  if (!productImg && job.imagenUrl) { try { productImg = await aData(job.imagenUrl); } catch (e) {} }
+  const ropa = (await store.get("ropa")) || [];
+  const mias = (job.ropaIds || []).map(i => ropa.find(r => r.id === i)).filter(Boolean).slice(0, 4);
+  const extras = []; for (const m of mias) { try { extras.push(m.imagen || (m.imagenUrl ? await aData(m.imagenUrl) : null)); } catch (e) { extras.push(null); } }
+  const conFoto = mias.filter((m, i) => extras[i]);
+  const sinFoto = mias.filter((m, i) => !extras[i]).map(m => "mi " + m.nombre);
+  if (sinFoto.length) job.combinar = [job.combinar, sinFoto.join(", ")].filter(Boolean).join(", ");
+  const pedido = armarPedido(job, !!productImg, conFoto, (await store.get("fondo")) || "cuarto");
+  return { fotos: [foto, productImg, ...extras].filter(Boolean), pedido };
+}
+// Modo gratis: abre Compartir con las fotos y deja el pedido copiado, para mandarlo a la app Gemini.
+async function porAppGemini(job) {
+  const { fotos, pedido } = await juntarParaGemini(job);
+  const files = await Promise.all(fotos.map(async (d, i) => { const b = await (await fetch(d)).blob(); return new File([b], (i === 0 ? "yo" : "prenda-" + i) + "." + (b.type.split("/")[1] || "jpg"), { type: b.type }); }));
+  const instrucciones = `Mirá la ropa de las otras fotos y armá la imagen. ${pedido}`;
+  sheet(`<h2>Verte con Gemini</h2>
+    <div class="mini">${fotos.map(d => `<button tabindex="-1"><img src="${d}" alt=""></button>`).join("")}</div>
+    <ol class="pasos"><li>Tocá <b>Abrir Gemini</b> y elegí la app <b>Gemini</b> en el menú.</li>
+      <li>Si el pedido no aparece escrito, mantené apretado en el cuadro de texto, <b>Pegar</b>, y mandalo.</li>
+      <li>Cuando Gemini te devuelva la foto, mantené apretada la imagen, <b>Guardar en Fotos</b>, y volvé acá para subirla.</li></ol>
+    <div class="actions"><button class="pri big" id="gabrir">Abrir Gemini</button><button id="gcopiar">Copiar el pedido</button></div>
+    <label class="drop small" style="margin-top:16px">${ICON.mas}<span><b>Ya la tengo: subir la foto que hizo Gemini</b></span><input type="file" accept="image/*" id="gsubir" hidden></label>`, bg => {
+    const copiar = () => navigator.clipboard && navigator.clipboard.writeText(instrucciones).catch(() => {});
+    bg.querySelector("#gcopiar").onclick = () => { copiar(); toast("Pedido copiado."); };
+    bg.querySelector("#gabrir").onclick = () => {
+      copiar();
+      const datos = { files, text: instrucciones };
+      if (navigator.canShare && navigator.canShare(datos)) navigator.share(datos).catch(() => {});
+      else if (navigator.canShare && navigator.canShare({ files })) navigator.share({ files }).catch(() => {});
+      else { toast("Tu teléfono no deja compartir fotos desde acá. Copié el pedido."); }
+    };
+    bg.querySelector("#gsubir").onchange = async e => {
+      const f = e.target.files[0]; if (!f) return;
+      const prob = (await store.get("probador")) || [];
+      prob.unshift({ id: "p" + Date.now(), nombre: job.nombre, url: job.url || "", tienda: job.tienda || "", precio: job.precio || "", imagen: await achicar(f, 1400), fecha: Date.now(), veredicto: "" });
+      await store.set("probador", prob); closeSheet(); toast("Guardada en Mis fotos."); go("fotos");
+    };
+  });
+  return { ok: true, manual: true };
+}
 async function probarConGemini(job) {
   const foto = await store.get("miFoto"); if (!foto) return { ok: false, error: "Primero subí tu foto en Ajustes." };
-  const clave = await store.get("geminiClave"); if (!clave) return { ok: false, error: "Falta tu clave de Gemini. Ponela en Ajustes." };
+  const clave = await store.get("geminiClave");
+  if (!clave || ((await store.get("modoFotos")) || "app") === "app") return porAppGemini(job);
   let productImg = job.imagenData || null;
   if (!productImg && job.imagenUrl) { try { productImg = await aData(job.imagenUrl); } catch (e) {} }
   const ropa = (await store.get("ropa")) || [];
@@ -358,6 +403,7 @@ async function verme(armado, nombre) {
   const job = c ? { nombre: c.nombre, url: c.url, imagenUrl: c.imagenUrl, tienda: c.donde, precio: c.precio, compraId: c.id, ropaIds: ids, combinar: "" }
     : { nombre: nombre || "Conjunto: " + nombres.join(", "), ropaIds: ids };
   const r = await send({ type: "tryon", job });
+  if (r.ok && r.manual) return;
   if (r.ok) { toast("Listo, se está generando. Tarda uno o dos minutos."); go("fotos"); } else toast(r.error);
 }
 
@@ -631,6 +677,7 @@ views.fotos = async () => {
         <button class="sm ${p.veredicto === "no" ? "pri" : "ghost"}" data-ver2="${esc(p.id)}" data-v="no">No me convence</button></div></div></div>`).join("")}</div>
     <div class="row center"><button class="ghost" id="dlall">Bajar todas las fotos</button></div>`
   : `<div class="empty">Todavía no hay fotos. Andá a <a href="#hoy">Hoy</a> y tocá <b>Verme así</b>, o armá algo en <a href="#armar">Armar</a>.</div>`}
+  ${hasExt ? "" : `<div class="row center"><label class="btn ghost">Subir una foto que hizo Gemini<input type="file" accept="image/*" id="subirg" hidden></label></div>`}
   <button class="fab" id="describir">${ICON.mas}<span>Probar algo describiéndolo</span></button>`;
 };
 const fotoFile = async id => {
@@ -662,6 +709,7 @@ views.fotos.bind = () => {
       bg.querySelector("#zb").onclick = async () => { await store.set("probador", (await store.get("probador")).filter(x => x.id !== p.id)); closeSheet(); render(); };
     });
   });
+  $("#subirg")?.addEventListener("change", async e => { const f = e.target.files[0]; if (!f) return; const prob = (await store.get("probador")) || []; prob.unshift({ id: "p" + Date.now(), nombre: "Foto de Gemini", imagen: await achicar(f, 1400), fecha: Date.now(), veredicto: "" }); await store.set("probador", prob); toast("Guardada."); render(); });
   $("#describir").onclick = () => sheet(`<h2>Probar algo describiéndolo</h2>
     <label>Qué prenda o conjunto<textarea id="pn" placeholder="Camisa de lino de cuello abierto terracota, por fuera"></textarea></label>
     <label>Con qué la combino (opcional)<input id="pc" placeholder="Bermuda arena y zapatillas bordó"></label>
@@ -671,6 +719,7 @@ views.fotos.bind = () => {
       const nombre = bg.querySelector("#pn").value.trim(); if (!nombre) { toast("Escribí qué querés probar."); return; }
       const f = bg.querySelector("#pf").files[0];
       const r = await send({ type: "tryon", job: { nombre, combinar: bg.querySelector("#pc").value.trim(), imagenData: f ? await fileToData(f) : null } });
+      if (r.manual) return;
       closeSheet(); toast(r.ok ? "Generando. Tarda uno o dos minutos." : r.error); render();
     };
   });
@@ -701,8 +750,9 @@ views.ajustes = async () => {
   <section class="card"><h2>Fondo de las fotos</h2>
     <p class="muted">Gemini a veces cambia cosas del fondo. El fondo liso sale más parejo y deja comparar mejor la ropa.</p>
     <div class="seg"><button data-fondo="cuarto" class="${fondo !== "liso" ? "on" : ""}">Mi cuarto tal cual</button><button data-fondo="liso" class="${fondo === "liso" ? "on" : ""}">Fondo liso</button></div></section>
-  ${hasExt ? "" : `<section class="card"><h2>Gemini</h2>
-    <p class="muted">Para generar tus fotos con la ropa, la app usa tu clave de Gemini. Se saca gratis en aistudio.google.com, en Get API key. Queda guardada solo en este celular.</p>
+  ${hasExt ? "" : `<section class="card"><h2>Cómo se hacen tus fotos</h2>
+    <div class="seg"><button data-modo="app" class="${((await store.get("modoFotos")) || "app") === "app" ? "on" : ""}">Con la app Gemini (gratis)</button><button data-modo="api" class="${(await store.get("modoFotos")) === "api" ? "on" : ""}">Automático (se paga)</button></div>
+    <p class="muted">El modo automático usa tu clave de Gemini y necesita la facturación activada en Google: unos 4 centavos de dólar por foto. La clave queda guardada solo en este celular.</p>
     <label>Tu clave<input id="gk" type="password" autocomplete="off" placeholder="Pegala acá" value="${esc((await store.get("geminiClave")) || "")}"></label>
     <label>Calidad<select id="gm"><option value="gemini-2.5-flash-image">Normal (rápida y barata)</option><option value="gemini-3-pro-image-preview" ${(await store.get("geminiModelo")) === "gemini-3-pro-image-preview" ? "selected" : ""}>Alta (más lenta, se paga)</option></select></label></section>`}
   <section class="card"><h2>Copia de seguridad</h2>
@@ -711,6 +761,7 @@ views.ajustes = async () => {
 };
 views.ajustes.bind = () => {
   document.querySelectorAll("[data-fondo]").forEach(b => b.onclick = async () => { await store.set("fondo", b.dataset.fondo); render(); });
+  document.querySelectorAll("[data-modo]").forEach(b => b.onclick = async () => { await store.set("modoFotos", b.dataset.modo); render(); });
   $("#gk")?.addEventListener("change", async e => { await store.set("geminiClave", e.target.value.trim()); toast("Clave guardada."); });
   $("#gm")?.addEventListener("change", async e => { await store.set("geminiModelo", e.target.value); });
   $("#mf").onchange = async e => { const f = e.target.files[0]; if (!f) return; await store.set("miFoto", await achicar(f, 1400)); toast("Foto guardada."); render(); };
